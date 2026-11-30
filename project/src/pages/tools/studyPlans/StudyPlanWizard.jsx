@@ -1,488 +1,608 @@
-import React, { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import React, { useMemo, useState } from "react";
 import {
-  Upload,
   AlertCircle,
-  Check,
-  Loader,
-  ChevronRight,
+  CalendarDays,
+  CheckCircle2,
   ChevronLeft,
-  Tag,
+  Clock3,
+  GraduationCap,
+  Loader2,
   X,
-  FileText,
+  Upload,
 } from "lucide-react";
-import { generateStudyPlan } from "../../../api/apiService";
+import {
+  deleteUnlinkedStudyPlanMaterial,
+  uploadStudyPlanMaterial,
+} from "../../../api/apiService";
+import { getAvailableStudyDays } from "./studyPlanDates";
 
-/**
- * Wizard component for creating a new study plan
- */
-const StudyPlanWizard = ({ onBack, onPlanCreated }) => {
-  // Get folderId from URL query params if present
-  const [searchParams] = useSearchParams();
-  const folderId = searchParams.get('folderId');
-  
-  // State for wizard steps
-  const [currentStep, setCurrentStep] = useState(1);
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState("");
-  const [generatedPlan, setGeneratedPlan] = useState(null);
+const DAYS = [
+  { value: "monday", label: "Mon" },
+  { value: "tuesday", label: "Tue" },
+  { value: "wednesday", label: "Wed" },
+  { value: "thursday", label: "Thu" },
+  { value: "friday", label: "Fri" },
+  { value: "saturday", label: "Sat" },
+  { value: "sunday", label: "Sun" },
+];
 
-  // State for form inputs
-  const [files, setFiles] = useState([]);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [tags, setTags] = useState("");
-  const [currentTag, setCurrentTag] = useState("");
-  const [tagList, setTagList] = useState([]);
+const SUPPORTED_FILE_TYPES = ".pdf,.docx,.txt,.pptx,.png,.jpg,.jpeg";
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
-  // New state for study duration
-  const [duration, setDuration] = useState(4);
-  const [durationUnit, setDurationUnit] = useState("weeks");
+const INITIAL_FORM = {
+  examName: "",
+  subject: "",
+  studyStartDate: "",
+  examDate: "",
+  dailyStudyMinutes: "",
+  unavailableDays: [],
+};
 
-  // Handle file selection
-  const handleFileSelect = (event) => {
-    const selectedFiles = Array.from(event.target.files);
+const StudyPlanWizard = ({
+  onBack,
+  onPlanCreated,
+  isSaving = false,
+  saveError = "",
+}) => {
+  const [form, setForm] = useState(INITIAL_FORM);
+  const [errors, setErrors] = useState({});
+  const [materials, setMaterials] = useState([]);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState("");
+  const availableStudyDays = useMemo(
+    () =>
+      getAvailableStudyDays(
+        form.studyStartDate,
+        form.examDate,
+        form.unavailableDays
+      ),
+    [form.studyStartDate, form.examDate, form.unavailableDays]
+  );
 
-    // Validate files (only PDFs allowed)
-    const invalidFiles = selectedFiles.filter(
-      (file) => file.type !== "application/pdf"
+  const today = new Date();
+  const todayValue = [
+    today.getFullYear(),
+    String(today.getMonth() + 1).padStart(2, "0"),
+    String(today.getDate()).padStart(2, "0"),
+  ].join("-");
+
+  const updateField = (field, value) => {
+    setForm((current) => ({ ...current, [field]: value }));
+    setErrors((current) => ({ ...current, [field]: undefined }));
+  };
+
+  const toggleUnavailableDay = (day) => {
+    const unavailableDays = form.unavailableDays.includes(day)
+      ? form.unavailableDays.filter((item) => item !== day)
+      : [...form.unavailableDays, day];
+
+    updateField("unavailableDays", unavailableDays);
+  };
+
+  const handleMaterialSelection = (event) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = "";
+    if (!files.length) return;
+
+    const allowedExtensions = [
+      ".pdf",
+      ".docx",
+      ".txt",
+      ".pptx",
+      ".png", ".jpg", ".jpeg",
+    ];
+
+    const validFiles = [];
+    const errors = [];
+
+    files.forEach((file) => {
+      const fileName = file.name.toLowerCase();
+
+      const hasValidExtension = allowedExtensions.some((extension) =>
+        fileName.endsWith(extension)
+      );
+
+      if (!hasValidExtension) {
+        errors.push(`${file.name}: Unsupported file type.`);
+        return;
+      }
+
+      if (file.size > MAX_FILE_SIZE) {
+        errors.push(`${file.name}: File is larger than 20 MB.`);
+        return;
+      }
+
+      validFiles.push(file);
+    });
+
+    if (errors.length > 0) {
+      setUploadMessage(errors.join(" "));
+    } else {
+      setUploadMessage("");
+    }
+
+    setMaterials((current) => {
+      const existingIds = new Set(current.map((material) => material.id));
+
+      const newMaterials = validFiles
+        .map((file) => ({
+          id: `${file.name}-${file.lastModified}-${file.size}`,
+          file,
+          name: file.name,
+          status: "selected",
+        }))
+        .filter((material) => !existingIds.has(material.id));
+
+      return [...current, ...newMaterials];
+    });
+  };
+
+  const removeMaterial = async (materialId) => {
+    const material = materials.find((item) => item.id === materialId);
+    if (!material) return;
+
+    if (material.materialId) {
+      try {
+        await deleteUnlinkedStudyPlanMaterial(material.materialId);
+      } catch (error) {
+        setUploadMessage(error.message || "The material could not be removed.");
+        return;
+      }
+    }
+
+    setMaterials((current) => current.filter((item) => item.id !== materialId));
+    setUploadMessage("");
+  };
+
+  const handleBack = async () => {
+    const uploadedIds = materials
+      .map((material) => material.materialId)
+      .filter(Boolean);
+
+    await Promise.allSettled(
+      uploadedIds.map((materialId) =>
+        deleteUnlinkedStudyPlanMaterial(materialId)
+      )
     );
-    if (invalidFiles.length > 0) {
-      setError("Only PDF files are allowed");
+    onBack();
+  };
+
+  const handleMaterialUpload = async () => {
+    const pendingMaterials = materials.filter((material) => material.status === "selected");
+    if (!pendingMaterials.length) return;
+
+    setIsUploading(true);
+    setUploadMessage("");
+    setMaterials((current) => current.map((material) =>
+      material.status === "selected" ? { ...material, status: "processing" } : material
+    ));
+
+    const results = await Promise.all(pendingMaterials.map(async (material) => {
+      try {
+        const processed = await uploadStudyPlanMaterial(material.file);
+        return {
+          id: material.id,
+          status: "ready",
+          materialId: processed.id,
+          fileSize: processed.fileSize,
+        };
+      } catch (error) {
+        return {
+          id: material.id,
+          status: "error",
+          error: error.message || "Processing failed.",
+        };
+      }
+    }));
+
+    setMaterials((current) => current.map((material) => {
+      const result = results.find((item) => item.id === material.id);
+      return result ? { ...material, ...result } : material;
+    }));
+    const completed = results.filter((result) => result.status === "ready").length;
+    const failed = results.length - completed;
+    setUploadMessage(
+      failed ? `${completed} file${completed === 1 ? "" : "s"} uploaded, ${failed} failed.` :
+        `${completed} file${completed === 1 ? "" : "s"} uploaded successfully.`
+    );
+    setIsUploading(false);
+  };
+
+  const validate = () => {
+    const nextErrors = {};
+
+    if (!form.examName.trim()) {
+      nextErrors.examName = "Enter an exam name.";
+    }
+    if (!form.subject.trim()) {
+      nextErrors.subject = "Enter a subject.";
+    }
+    if (!form.studyStartDate) {
+      nextErrors.studyStartDate = "Select a study start date.";
+    }
+    if (!form.examDate) {
+      nextErrors.examDate = "Select an exam date.";
+    } else if (
+      form.studyStartDate &&
+      new Date(`${form.examDate}T00:00:00`) <=
+        new Date(`${form.studyStartDate}T00:00:00`)
+    ) {
+      nextErrors.examDate = "Exam date must be after the study start date.";
+    }
+
+    const minutes = Number(form.dailyStudyMinutes);
+    if (!form.dailyStudyMinutes) {
+      nextErrors.dailyStudyMinutes = "Enter your daily study time.";
+    } else if (!Number.isFinite(minutes) || minutes < 15 || minutes > 720) {
+      nextErrors.dailyStudyMinutes = "Enter between 15 and 720 minutes.";
+    }
+
+    const hasValidDateRange =
+      form.studyStartDate &&
+      form.examDate &&
+      new Date(`${form.examDate}T00:00:00`) >
+        new Date(`${form.studyStartDate}T00:00:00`);
+    if (hasValidDateRange && availableStudyDays.length === 0) {
+      nextErrors.unavailableDays =
+        "No study days are available in this date range. Change the dates or unavailable days.";
+    }
+
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (!validate()) {
       return;
     }
 
-    setError("");
-    setFiles((prevFiles) => [...prevFiles, ...selectedFiles]);
-  };
-
-  // Remove a file from the selected files
-  const removeFile = (index) => {
-    setFiles((prevFiles) => prevFiles.filter((_, i) => i !== index));
-  };
-
-  // Add a tag to the tag list
-  const addTag = () => {
-    if (currentTag.trim() && !tagList.includes(currentTag.trim())) {
-      setTagList([...tagList, currentTag.trim()]);
-      setCurrentTag("");
-    }
-  };
-
-  // Remove a tag from the tag list
-  const removeTag = (tag) => {
-    setTagList(tagList.filter((t) => t !== tag));
-  };
-
-  // Handle tag input keydown (add on Enter)
-  const handleTagKeyDown = (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      addTag();
-    }
-  };
-
-  // Navigate to next step
-  const handleNextStep = () => {
-    if (currentStep === 1) {
-      if (files.length === 0) {
-        setError("Please upload at least one PDF file");
-        return;
-      }
-      setCurrentStep(2);
-    } else if (currentStep === 2) {
-      if (!title.trim()) {
-        setError("Please enter a title for your study plan");
-        return;
-      }
-      setCurrentStep(3);
-      handleGeneratePlan();
-    } else if (currentStep === 3 && generatedPlan) {
-      onPlanCreated(generatedPlan);
-    }
-  };
-
-  // Navigate to previous step
-  const handlePrevStep = () => {
-    if (currentStep > 1) {
-      setCurrentStep(currentStep - 1);
-    } else {
-      onBack();
-    }
-  };
-
-  // Generate the study plan
-  const handleGeneratePlan = async () => {
     try {
-      setUploading(true);
-      setError("");
-
-      // Format tags for API
-      const tagsString = tagList.join(", ");
-
-      // Format duration for API as metadata
-      const durationInfo = {
-        duration: duration,
-        unit: durationUnit,
-      };
-
-      // Add duration info to description
-      const enhancedDescription = description
-        ? `${description}\n\nStudy Duration: ${duration} ${durationUnit}`
-        : `Study Duration: ${duration} ${durationUnit}`;
-
-      // Call API to generate study plan with duration metadata
-      const result = await generateStudyPlan(
-        files,
-        title,
-        enhancedDescription,
-        tagsString,
-        JSON.stringify(durationInfo), // Pass duration as metadata
-        folderId // Pass folderId if present
-      );
-
-      setGeneratedPlan(result);
-      setUploading(false);
-    } catch (err) {
-      console.error("Error generating study plan:", err);
-      // More specific error message
-      let errorMessage = "Failed to generate study plan";
-
-      if (err.message && err.message.includes("422")) {
-        errorMessage =
-          "Backend validation error. Make sure the PDF files are valid and not corrupted.";
-      } else if (err.message && err.message.includes("500")) {
-        errorMessage =
-          "Server error processing the files. Try with smaller or different PDFs.";
-      } else if (err.message) {
-        errorMessage = `Error: ${err.message}`;
-      }
-
-      setError(errorMessage);
-      setUploading(false);
-    }
-  };
-
-  // Render step 1 - file upload
-  const renderFileUploadStep = () => (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold mb-4">Upload Study Materials</h2>
-        <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center">
-          <input
-            type="file"
-            id="file-upload"
-            accept=".pdf"
-            multiple
-            className="hidden"
-            onChange={handleFileSelect}
-          />
-          <label
-            htmlFor="file-upload"
-            className="flex flex-col items-center justify-center cursor-pointer"
-          >
-            <Upload className="h-12 w-12 text-gray-400 mb-3" />
-            <p className="text-lg font-medium">Upload your PDFs</p>
-            <p className="text-sm text-gray-500 mt-1">
-              Click to browse or drag and drop
-            </p>
-          </label>
-        </div>
-      </div>
-
-      {files.length > 0 && (
-        <div className="mt-4">
-          <h3 className="text-md font-medium mb-2">
-            Selected Files ({files.length})
-          </h3>
-          <div className="max-h-60 overflow-y-auto">
-            {files.map((file, index) => (
-              <div
-                key={index}
-                className="flex items-center justify-between p-3 bg-gray-50 rounded-md mb-2"
-              >
-                <div className="flex items-center">
-                  <div className="bg-primary-100 p-2 rounded-md mr-3">
-                    <FileText className="h-5 w-5 text-primary-600" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium truncate max-w-xs">
-                      {file.name}
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      {(file.size / 1024 / 1024).toFixed(2)} MB
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => removeFile(index)}
-                  className="text-gray-500 hover:text-gray-700"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md flex items-start gap-3">
-          <AlertCircle className="h-5 w-5 mt-0.5" />
-          <span>{error}</span>
-        </div>
-      )}
-    </div>
-  );
-
-  // Render step 2 - plan details
-  const renderPlanDetailsStep = () => (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold mb-4">Plan Details</h2>
-
-        <div className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Title*
-            </label>
-            <input
-              type="text"
-              placeholder="Enter a name for your study plan"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-4 py-2 border border-gray-300 rounded-md"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Description (Optional)
-            </label>
-            <textarea
-              placeholder="Brief description of what this plan covers"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-4 py-2 border border-gray-300 rounded-md"
-              rows="3"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Study Duration
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min="1"
-                max="100"
-                value={duration}
-                onChange={(e) =>
-                  setDuration(Math.max(1, parseInt(e.target.value) || 1))
-                }
-                className="w-24 px-4 py-2 border border-gray-300 rounded-md"
-              />
-              <select
-                value={durationUnit}
-                onChange={(e) => setDurationUnit(e.target.value)}
-                className="px-4 py-2 border border-gray-300 rounded-md bg-white"
-              >
-                <option value="days">Days</option>
-                <option value="weeks">Weeks</option>
-                <option value="months">Months</option>
-              </select>
-            </div>
-            <p className="text-xs text-gray-500 mt-1">
-              This helps the AI create a more personalized study schedule
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-1">
-              <Tag className="h-4 w-4" />
-              Tags (Optional)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                placeholder="Add tags"
-                value={currentTag}
-                onChange={(e) => setCurrentTag(e.target.value)}
-                onKeyDown={handleTagKeyDown}
-                className="flex-1 px-4 py-2 border border-gray-300 rounded-md"
-              />
-              <button
-                onClick={addTag}
-                className="px-4 py-2 bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300"
-              >
-                Add
-              </button>
-            </div>
-
-            {tagList.length > 0 && (
-              <div className="flex flex-wrap gap-2 mt-3">
-                {tagList.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-primary-100 text-primary-800"
-                  >
-                    {tag}
-                    <button
-                      onClick={() => removeTag(tag)}
-                      className="ml-1 text-primary-600 hover:text-primary-900"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-md flex items-start gap-3">
-          <AlertCircle className="h-5 w-5 mt-0.5" />
-          <span>{error}</span>
-        </div>
-      )}
-    </div>
-  );
-
-  // Render step 3 - generation in progress
-  const renderGenerationStep = () => (
-    <div className="text-center py-8">
-      {uploading ? (
-        <div className="flex flex-col items-center">
-          <Loader className="h-12 w-12 text-primary-500 animate-spin mb-4" />
-          <h3 className="text-xl font-medium mb-2">Generating Study Plan</h3>
-          <p className="text-gray-500">
-            Please wait while we process your files and create a personalized
-            study plan...
-          </p>
-        </div>
-      ) : (
-        <div className="flex flex-col items-center">
-          <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
-            <Check className="h-8 w-8 text-green-600" />
-          </div>
-          <h3 className="text-xl font-medium mb-2">Study Plan Ready!</h3>
-          <p className="text-gray-500 mb-6">
-            Your personalized study plan has been generated and is ready to use.
-          </p>
-          {generatedPlan && (
-            <div className="bg-gray-50 p-4 rounded-lg text-left w-full max-w-md mx-auto">
-              <p className="font-medium">{generatedPlan.plan.title}</p>
-              <p className="text-sm text-gray-500">
-                {generatedPlan.plan.duration}
-              </p>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-
-  const renderCurrentStep = () => {
-    switch (currentStep) {
-      case 1:
-        return renderFileUploadStep();
-      case 2:
-        return renderPlanDetailsStep();
-      case 3:
-        return renderGenerationStep();
-      default:
-        return null;
+      await onPlanCreated({
+        id: `draft-${Date.now()}`,
+        examName: form.examName.trim(),
+        subject: form.subject.trim(),
+        studyStartDate: form.studyStartDate,
+        examDate: form.examDate,
+        dailyStudyMinutes: Number(form.dailyStudyMinutes),
+        unavailableDays: form.unavailableDays,
+        materials: materials
+          .filter((material) => material.status === "ready")
+          .map(({ id, file, status, ...material }) => material),
+        createdAt: new Date().toISOString(),
+        status: "draft",
+      });
+    } catch {
+      // The planner keeps this form open and displays saveError below.
     }
   };
 
   return (
-    <div>
-      <div className="flex items-center mb-6">
-        <button
-          onClick={handlePrevStep}
-          className="flex items-center gap-1 text-gray-600 hover:text-gray-900"
-        >
-          <ChevronLeft className="h-5 w-5" />
-          Back
-        </button>
-        <h1 className="text-2xl font-bold ml-4">Create Study Plan</h1>
+    <div className="mx-auto max-w-4xl">
+      <button
+        type="button"
+        onClick={handleBack}
+        disabled={isUploading || isSaving}
+        className="inline-flex items-center gap-2 rounded-md px-2 py-2 text-sm font-semibold text-[#73549a] transition hover:bg-[#f4effa]"
+      >
+        <ChevronLeft className="h-4 w-4" />
+        Back to planner
+      </button>
+
+      <div className="mt-3 border-b border-[#dce5df] pb-5">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#73549a]">
+          <CalendarDays className="h-4 w-4" />
+          Study planner
+        </div>
+        <h1 className="mt-2 text-3xl font-bold text-[#18231d]">
+          Create a study plan
+        </h1>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-[#68766d]">
+          Tell us about your exam and the time you can study. You can add study
+          activities after the plan is created.
+        </p>
       </div>
 
-      <div className="bg-white p-6 rounded-lg shadow-sm">
-        <div className="mb-8">
-          <div className="flex items-center">
-            {[1, 2, 3].map((step) => (
-              <React.Fragment key={step}>
-                <div
-                  className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                    step <= currentStep
-                      ? "bg-primary-500 text-white"
-                      : "bg-gray-200 text-gray-500"
-                  }`}
-                >
-                  {step < currentStep ? (
-                    <Check className="h-5 w-5" />
-                  ) : (
-                    <span>{step}</span>
-                  )}
-                </div>
-                {step < 3 && (
-                  <div
-                    className={`h-1 w-12 ${
-                      step < currentStep ? "bg-primary-500" : "bg-gray-200"
-                    }`}
-                  />
-                )}
-              </React.Fragment>
-            ))}
+      <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-8">
+        <section aria-labelledby="exam-details-heading">
+          <div className="mb-4 flex items-center gap-3">
+            <div className="rounded-md bg-[#eadcf5] p-2 text-[#6941a5]">
+              <GraduationCap className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 id="exam-details-heading" className="font-bold text-[#26372d]">
+                Exam details
+              </h2>
+              <p className="text-sm text-[#718077]">
+                Add the information that defines your study period.
+              </p>
+            </div>
           </div>
-          <div className="flex justify-between mt-2">
-            <span>Upload</span>
-            <span>Details</span>
-            <span>Generate</span>
-          </div>
-        </div>
 
-        {renderCurrentStep()}
-
-        <div className="flex justify-between mt-8">
-          {currentStep > 1 ? (
-            <button
-              onClick={handlePrevStep}
-              className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 rounded-md hover:bg-gray-100"
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Field
+              htmlFor="exam-name"
+              label="Exam name"
+              error={errors.examName}
             >
-              <ChevronLeft className="h-4 w-4" />
-              Back
-            </button>
-          ) : (
-            <div></div>
-          )}
+              <input
+                id="exam-name"
+                type="text"
+                value={form.examName}
+                onChange={(event) => updateField("examName", event.target.value)}
+                placeholder="For example, Calculus midterm"
+                required
+                aria-invalid={Boolean(errors.examName)}
+                className={inputClasses(errors.examName)}
+              />
+            </Field>
 
+            <Field htmlFor="subject" label="Subject" error={errors.subject}>
+              <input
+                id="subject"
+                type="text"
+                value={form.subject}
+                onChange={(event) => updateField("subject", event.target.value)}
+                placeholder="For example, Mathematics"
+                required
+                aria-invalid={Boolean(errors.subject)}
+                className={inputClasses(errors.subject)}
+              />
+            </Field>
+
+            <Field
+              htmlFor="study-start-date"
+              label="Study start date"
+              error={errors.studyStartDate}
+            >
+              <input
+                id="study-start-date"
+                type="date"
+                min={todayValue}
+                value={form.studyStartDate}
+                onChange={(event) =>
+                  updateField("studyStartDate", event.target.value)
+                }
+                required
+                aria-invalid={Boolean(errors.studyStartDate)}
+                className={inputClasses(errors.studyStartDate)}
+              />
+            </Field>
+
+            <Field
+              htmlFor="exam-date"
+              label="Exam date"
+              error={errors.examDate}
+            >
+              <input
+                id="exam-date"
+                type="date"
+                min={form.studyStartDate || todayValue}
+                value={form.examDate}
+                onChange={(event) => updateField("examDate", event.target.value)}
+                required
+                aria-invalid={Boolean(errors.examDate)}
+                className={inputClasses(errors.examDate)}
+              />
+            </Field>
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="study-materials-heading"
+          className="border-t border-[#dce5df] pt-7"
+        >
+          <div className="mb-4 flex items-center gap-3">
+            <div className="rounded-md bg-[#fff0d9] p-2 text-[#9a641c]">
+              <Upload className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 id="study-materials-heading" className="font-bold text-[#26372d]">
+                Study materials
+              </h2>
+              <p className="text-sm text-[#718077]">
+                Upload PDF, DOCX, TXT, PPTX, PNG, or JPEG files. Clear photos and scanned PDFs are supported.
+              </p>
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-[#cdbdde] bg-[#fdfbff] px-4 py-5 text-sm font-semibold text-[#5d4775] transition hover:bg-[#f4effa]">
+            <Upload className="h-4 w-4" />
+            Select Files
+            <input
+              type="file"
+              accept={SUPPORTED_FILE_TYPES}
+              multiple
+              onChange={handleMaterialSelection}
+              className="sr-only"
+            />
+          </label>
+
+          {materials.length > 0 && (
+            <ul className="mt-3 space-y-2" aria-live="polite">
+              {materials.map((material) => (
+                <li key={material.id || material.name} className="flex items-start gap-2 rounded-md border border-[#dce5df] bg-white px-3 py-2 text-sm">
+                  {material.status === "processing" && <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[#73549a]" />}
+                  {material.status === "ready" && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#6941a5]" />}
+                  {material.status === "error" && <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#b54747]" />}
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-[#33443a]">{material.name}</p>
+                    <p className={material.status === "error" ? "text-xs text-[#b54747]" : "text-xs text-[#718077]"}>
+                      {material.status === "selected" ? "Ready to upload" : material.status === "processing" ? "Processing..." : material.status === "ready" ? "Ready to save with this plan" : material.error}
+                    </p>
+                  </div>
+                  {material.status !== "processing" && (
+                    <button type="button" onClick={() => removeMaterial(material.id)} aria-label={`Remove ${material.name}`} className="ml-auto shrink-0 rounded p-1 text-[#718077] hover:bg-[#f3f7f4] hover:text-[#b54747]">
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <button type="button" onClick={handleMaterialUpload} disabled={isUploading || !materials.some((material) => material.status === "selected")} className="inline-flex items-center justify-center gap-2 rounded-md bg-[#5b3a8c] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#472b70] disabled:cursor-not-allowed disabled:opacity-50">
+              {isUploading && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isUploading ? "Uploading..." : "Upload selected files"}
+            </button>
+            {uploadMessage && <p role="status" className="text-sm font-medium text-[#6941a5]">{uploadMessage}</p>}
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="study-availability-heading"
+          className="border-t border-[#dce5df] pt-7"
+        >
+          <div className="mb-4 flex items-center gap-3">
+            <div className="rounded-md bg-[#e7eef8] p-2 text-[#315f95]">
+              <Clock3 className="h-5 w-5" />
+            </div>
+            <div>
+              <h2
+                id="study-availability-heading"
+                className="font-bold text-[#26372d]"
+              >
+                Study availability
+              </h2>
+              <p className="text-sm text-[#718077]">
+                Set a realistic daily target and mark the days you cannot study.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-[minmax(220px,0.7fr)_1.3fr]">
+            <Field
+              htmlFor="daily-study-time"
+              label="Daily study time"
+              error={errors.dailyStudyMinutes}
+            >
+              <div className="relative">
+                <input
+                  id="daily-study-time"
+                  type="number"
+                  min="15"
+                  max="720"
+                  step="5"
+                  value={form.dailyStudyMinutes}
+                  onChange={(event) =>
+                    updateField("dailyStudyMinutes", event.target.value)
+                  }
+                  placeholder="60"
+                  required
+                  aria-invalid={Boolean(errors.dailyStudyMinutes)}
+                  className={`${inputClasses(errors.dailyStudyMinutes)} pr-24`}
+                />
+                <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-[#718077]">
+                  minutes
+                </span>
+              </div>
+            </Field>
+
+            <fieldset>
+              <legend className="text-sm font-semibold text-[#33443a]">
+                Unavailable days <span className="font-normal text-[#819087]">(optional)</span>
+              </legend>
+              <p className="mt-1 text-xs text-[#718077]">
+                Select every day when you cannot schedule study activities.
+              </p>
+              <div className="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-7">
+                {DAYS.map((day) => {
+                  const selected = form.unavailableDays.includes(day.value);
+                  return (
+                    <button
+                      key={day.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleUnavailableDay(day.value)}
+                      className={`min-h-11 rounded-md border px-3 py-2 text-sm font-semibold transition ${
+                        selected
+                          ? "border-[#5b3a8c] bg-[#5b3a8c] text-white"
+                          : "border-[#d8cfe0] bg-white text-[#665477] hover:bg-[#f4effa]"
+                      }`}
+                    >
+                      {day.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {form.studyStartDate &&
+                form.examDate &&
+                new Date(`${form.examDate}T00:00:00`) >
+                  new Date(`${form.studyStartDate}T00:00:00`) && (
+                  <p
+                    role={availableStudyDays.length === 0 ? "alert" : "status"}
+                    className={`mt-3 text-xs font-medium ${
+                      availableStudyDays.length === 0
+                        ? "text-[#b54747]"
+                        : "text-[#526259]"
+                    }`}
+                  >
+                    {availableStudyDays.length > 0
+                      ? `${availableStudyDays.length} available study ${
+                          availableStudyDays.length === 1 ? "day" : "days"
+                        } in this date range.`
+                      : "No study days are available in this date range. Change the dates or unavailable days."}
+                  </p>
+                )}
+              {errors.unavailableDays && (
+                <ErrorText>{errors.unavailableDays}</ErrorText>
+              )}
+            </fieldset>
+          </div>
+        </section>
+
+        {saveError && (
+          <p role="alert" className="flex items-center gap-2 rounded-md border border-[#e6b8b8] bg-[#fff3f3] px-4 py-3 text-sm font-medium text-[#9b3434]">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            {saveError}
+          </p>
+        )}
+
+        <div className="flex flex-col-reverse gap-3 border-t border-[#dce5df] pt-5 sm:flex-row sm:justify-end">
           <button
-            onClick={handleNextStep}
-            disabled={uploading}
-            className={`flex items-center gap-2 px-6 py-2 ${
-              currentStep === 3 && !uploading
-                ? "bg-green-500 hover:bg-green-600"
-                : "bg-primary-500 hover:bg-primary-600"
-            } text-white rounded-md`}
+            type="button"
+            onClick={handleBack}
+            disabled={isSaving}
+            className="rounded-md border border-[#cfdad2] bg-white px-5 py-2.5 text-sm font-semibold text-[#526259] transition hover:bg-[#f3f7f4]"
           >
-            {currentStep === 3
-              ? uploading
-                ? "Generating..."
-                : "View Plan"
-              : currentStep === 2
-              ? "Generate Plan"
-              : "Next"}
-            {currentStep < 3 && <ChevronRight className="h-4 w-4" />}
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={isSaving || isUploading || materials.some((material) => material.status === "processing")}
+            className="inline-flex items-center justify-center gap-2 rounded-md bg-[#5b3a8c] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#472b70] disabled:cursor-wait disabled:opacity-60"
+          >
+            {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+            {isSaving ? "Saving plan..." : "Create plan"}
           </button>
         </div>
-      </div>
+      </form>
     </div>
   );
 };
+
+const Field = ({ htmlFor, label, error, children }) => (
+  <div>
+    <label htmlFor={htmlFor} className="text-sm font-semibold text-[#33443a]">
+      {label} <span className="text-[#b54747]">*</span>
+    </label>
+    <div className="mt-2">{children}</div>
+    {error && <ErrorText>{error}</ErrorText>}
+  </div>
+);
+
+const ErrorText = ({ children }) => (
+  <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-[#b54747]">
+    <AlertCircle className="h-3.5 w-3.5" />
+    {children}
+  </p>
+);
+
+const inputClasses = (hasError) =>
+  `w-full rounded-md border bg-white px-3 py-2.5 text-sm text-[#26372d] outline-none transition placeholder:text-[#a3ada7] focus:ring-2 ${
+    hasError
+      ? "border-[#cf6666] focus:border-[#cf6666] focus:ring-[#f1cccc]"
+      : "border-[#cfdad2] focus:border-[#8060a8] focus:ring-[#e4d8f0]"
+  }`;
 
 export default StudyPlanWizard;

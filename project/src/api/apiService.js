@@ -343,6 +343,65 @@ export const batchEvaluateAnswers = async (questions, userAnswers) => {
   }
 };
 
+export const uploadStudyPlanMaterial = async (file) => {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  return callProtectedApi(`${API_BASE}/study-plan-materials`, {
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const deleteUnlinkedStudyPlanMaterial = async (materialId) => {
+  return callProtectedApi(`${API_BASE}/study-plan-materials/${materialId}`, {
+    method: "DELETE",
+  });
+};
+
+export const addStudyPlanMaterial = async (planId, file) => {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  return callProtectedApi(`${API_BASE}/study-plans/${planId}/materials`, {
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const removeStudyPlanMaterial = async (planId, materialId) => {
+  return callProtectedApi(
+    `${API_BASE}/study-plans/${planId}/materials/${materialId}`,
+    { method: "DELETE" }
+  );
+};
+
+export const deleteStudyPlan = async (planId) => {
+  return callProtectedApi(`${API_BASE}/study-plans/${planId}`, {
+    method: "DELETE",
+  });
+};
+
+export const rescheduleMissedStudyDay = async (planId, missedDate) => {
+  return callProtectedApi(`${API_BASE}/study-plans/${planId}/missed-day`, {
+    method: "POST",
+    body: JSON.stringify({ missedDate }),
+  });
+};
+
+export const getStudyPlanMaterialsForAnalysis = async (planId = null) => {
+  const endpoint = planId
+    ? `${API_BASE}/study-plans/${planId}/materials`
+    : `${API_BASE}/study-plans/materials`;
+
+  return callProtectedApi(endpoint, { method: "GET" });
+};
+
+export const getStudyPlanVoiceContext = (planId, activityId) => {
+  const query = new URLSearchParams({ activity_id: activityId });
+  return callProtectedApi(`${API_BASE}/study-plans/${encodeURIComponent(planId)}/voice-context?${query}`);
+};
+
 export const generateHarderQuiz = async (questions, title, numQuestions = 15, folderId = null) => {
   return callProtectedApi("http://localhost:8000/generate-harder-quiz", {
     method: "POST",
@@ -463,9 +522,42 @@ export const generateStudyPlan = async (
 };
 
 /**
+ * Save a new study plan
+ * @param {Object} planData - Study plan data from the creation wizard
+ * @returns {Promise<Object>} - Saved study plan response
+ */
+export const saveStudyPlan = async (planData) => {
+    const endpoint = "http://localhost:8000/study-plans";
+
+    const requestBody = {
+        examName: planData.examName,
+        subject: planData.subject,
+        studyStartDate: planData.studyStartDate,
+        examDate: planData.examDate,
+        dailyStudyMinutes: planData.dailyStudyMinutes,
+        unavailableDays: planData.unavailableDays || [],
+        materials: planData.materials || [],
+    };
+
+    try {
+        const response = await callProtectedApi(endpoint, {
+            method: "POST",
+            body: JSON.stringify(requestBody),
+        });
+
+        return response;
+    } catch (error) {
+        console.error("Error saving study plan:", error);
+        throw error;
+    }
+};
+
+// old
+/**
  * Get all study plans for the current user
  * @returns {Promise<Array>} - List of study plans
  */
+
 export const getStudyPlans = async () => {
   const endpoint = "http://localhost:8000/study-plans";
 
@@ -493,6 +585,97 @@ export const getStudyPlan = async (planId) => {
     console.error(`Error fetching study plan ${planId}:`, error);
     throw error;
   }
+};
+
+export const analyzeStudyPlanTopics = async (planId) => {
+    const endpoint = `http://localhost:8000/study-plans/${planId}/analyze-topics`;
+
+    try {
+        const response = await callProtectedApi(endpoint, {
+            method: "POST",
+        });
+
+        return response;
+    } catch (error) {
+        console.error("Error analyzing study plan topics:", error);
+        throw error;
+    }
+};
+
+export const saveStudyPlanTopicReview = async (
+    planId,
+    incorrectTopics,
+    missingTopics,
+    additionalReviewTopics
+) => {
+    const endpoint = `http://localhost:8000/study-plans/${planId}/topic-review`;
+
+    try {
+        const response = await callProtectedApi(endpoint, {
+            method: "PUT",
+            body: JSON.stringify({
+                incorrectTopics,
+                missingTopics,
+                additionalReviewTopics,
+            }),
+        });
+
+        return response;
+    } catch (error) {
+        console.error("Error saving study plan topic review:", error);
+        throw error;
+    }
+};
+
+export const confirmStudyPlanTopics = async (planId, topicNames) => {
+    const endpoint = `http://localhost:8000/study-plans/${planId}/confirmed-topics`;
+
+    try {
+        return await callProtectedApi(endpoint, {
+            method: "PUT",
+            body: JSON.stringify({ topicNames }),
+        });
+    } catch (error) {
+        console.error("Error confirming study plan topics:", error);
+        throw error;
+    }
+};
+
+/**
+ * Add an activity to a saved study plan.
+ * @param {String} planId - Saved study plan ID
+ * @param {Object} activity - Activity created in the planner
+ * @returns {Promise<Object>} - Updated plan response
+ */
+export const addStudyPlanActivity = async (planId, activity) => {
+  return callProtectedApi(
+    `http://localhost:8000/study-plans/${planId}/activities`,
+    {
+      method: "POST",
+      body: JSON.stringify(activity),
+    }
+  );
+};
+
+/**
+ * Update the completion state of a saved study-plan activity.
+ * @param {String} planId - Saved study plan ID
+ * @param {String} activityId - Activity ID
+ * @param {Boolean} completed - New completion state
+ * @returns {Promise<Object>} - Updated plan response
+ */
+export const updateStudyPlanActivity = async (
+  planId,
+  activityId,
+  completed
+) => {
+  return callProtectedApi(
+    `http://localhost:8000/study-plans/${planId}/activities/${activityId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ completed }),
+    }
+  );
 };
 
 /**

@@ -1808,5 +1808,54 @@
     "createdAt": "2026-04-29T19:11:10.681832",
     "updatedAt": "2026-04-29T19:11:10.681847",
     "folderId": "c9db625e-c1cd-4b1d-b00b-d3f08a3ba89e"
+  },
+  {
+    "id": "d109b670-03e5-416f-be68-79106104a5cc",
+    "userId": "eac1f5f8-cf61-4226-a25d-a34ba1928598",
+    "contentType": "study_plan",
+    "createdAt": "2026-10-29T01:22:25.737113",
+    "updatedAt": "2026-10-29T01:22:25.737113",
+    "data": {
+      "examName": "Intro to Grammar",
+      "subject": "English",
+      "studyStartDate": "2026-10-28",
+      "examDate": "2026-11-04",
+      "dailyStudyMinutes": 30,
+      "unavailableDays": [
+        "saturday",
+        "sunday"
+      ],
+      "availableStudyDays": [
+        "2026-10-28",
+        "2026-10-29",
+        "2026-10-30",
+        "2026-11-02",
+        "2026-11-03",
+        "2026-11-04"
+      ],
+      "materials": [],
+      "status": "draft",
+      "activities": [],
+      "identifiedTopics": [],
+      "confirmedTopics": [],
+      "topicConfirmation": {
+        "status": "not_confirmed",
+        "confirmedAt": null,
+        "topicNames": []
+      },
+      "topicReview": {
+        "incorrectTopics": [],
+        "missingTopics": []
+      },
+      "topicAnalysis": {
+        "status": "not_started",
+        "completedAt": null,
+        "materialCount": 0
+      },
+      "title": "Intro to Grammar",
+      "description": "",
+      "tags": [],
+      "updatedAt": "2026-10-29T01:22:25.737113"
+    }
   }
 ]
